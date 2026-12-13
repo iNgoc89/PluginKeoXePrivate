@@ -57,7 +57,7 @@ tbXe.BTN_SKILLDOWN  = "BtnSkillDown";
 tbXe.BTN_SKILLDEL   = "BtnSkillDel";
 tbXe.TXT_SKILLHINT  = "TxtSkillHint";
 tbXe.DEFAULT_RANGE  = 520;
-tbXe.TXT_STATUS    = "TxtStatus";
+tbXe.BTN_ONOFF     = "BtnOnOff";   -- Bật / Tắt Kéo xe (thay cho dòng trạng thái cũ)
 tbXe.TXT_TEAMLIST  = "TxtTeamList";
 tbXe.BTN_SAVETEAM  = "BtnSaveTeam";
 tbXe.BTN_QUICKTEAM = "BtnQuickTeam";
@@ -162,7 +162,7 @@ function tbXe:SetStatus(szText, szInfo)
 		self.szInfo = szInfo;
 	end
 	if (self:Visible()) then
-		Txt_SetTxt(self.UIGROUP, self.TXT_STATUS, szText);
+		-- (không còn dòng trạng thái "Đang chạy / Đang dừng" trên bảng; szStatus vẫn giữ để ghi nhật ký)
 		if (szInfo) then
 			TxtEx_SetText(self.UIGROUP, self.TXT_INFO, szInfo);
 		end
@@ -203,6 +203,7 @@ function tbXe:Defaults()
 	self.bRevive    = 1;
 	self.bStick     = 1;
 	self.bAutoStart  = 1;   -- vào tổ đội là tự theo sau
+	self.bOn         = 1;   -- công tắc chung: 0 = tắt toàn bộ Kéo xe (Alt+K) trên nhân vật này
 	self.bAutoAccept = 0;   -- tự nhận lời mời của chủ party: mỗi tài khoản tự bật
 	self.bUseQKF     = 1;   -- dùng Càn khôn phù bay tới cạnh chủ party
 	self.bUseTTP     = 1;   -- dùng Truyền tống phù vô hạn rút ngắn đường
@@ -226,7 +227,7 @@ function tbXe:Save()
 		szLeader = self.szLeader, nMode = self.nMode, nFollow = self.nFollow,
 		nFight = self.nFight, bBuff = self.bBuff, szSkills = self.szSkills,
 		nInterval = self.nInterval, bRevive = self.bRevive, bStick = self.bStick,
-		bAutoStart = self.bAutoStart, bAutoAccept = self.bAutoAccept,
+		bOn = self.bOn, bAutoStart = self.bAutoStart, bAutoAccept = self.bAutoAccept,
 		bUseQKF = self.bUseQKF, bUseTTP = self.bUseTTP, bManual = self.bManual,
 		bSelfFight = self.bSelfFight, bFootFight = self.bFootFight,
 		tbSkillList = self.tbSkillList,
@@ -265,7 +266,7 @@ function tbXe:Load()
 	-- (szLeader không còn: luôn theo chủ party; Càn khôn phù / Truyền tống phù luôn dùng khi theo sau
 	--  -> bỏ qua các giá trị này nếu bản cũ đã lưu)
 	for _, szKey in ipairs({ "nMode", "nFollow", "nFight", "bBuff", "szSkills", "nInterval", "bRevive", "bStick", "bAutoStart", "bAutoAccept", "bManual", "bSelfFight", "bFootFight",
-		"bEnPlayer", "bEnNoReflect", "bEnNoNormal" }) do
+		"bEnPlayer", "bEnNoReflect", "bEnNoNormal", "bOn" }) do
 		if (tbData[szKey] ~= nil) then
 			self[szKey] = tbData[szKey];
 		end
@@ -312,6 +313,7 @@ function tbXe:FillForm()
 	Btn_Check(self.UIGROUP, self.BTN_MANUAL, self.bManual);
 	Btn_Check(self.UIGROUP, self.BTN_SELFFIGHT, self.bSelfFight);
 	Btn_Check(self.UIGROUP, self.BTN_FOOTFIGHT, self.bFootFight);
+	Btn_Check(self.UIGROUP, self.BTN_ONOFF, (self.bOn ~= 0) and 1 or 0);
 	for _, tb in ipairs(self.ENEMY_BTNS) do
 		Btn_Check(self.UIGROUP, tb[1], self[tb[2]] or 0);
 	end
@@ -499,7 +501,7 @@ function tbXe:HookInvite()
 	local fnOld = tbConfirm.OnTeamReceiveInvite;
 	self.fnInviteHook = function(this, szKey, szPlayer, nPlayerId)
 		local bOk, bAccept = pcall(tbXe.ShouldAutoAccept, tbXe, szPlayer);
-		if (bOk and bAccept) then
+		if (bOk and bAccept and tbXe:IsOn()) then
 			me.TeamReplyInvite(1, nPlayerId, szPlayer);
 			me.Msg("<color=gold>[Kéo xe]<color> Tự nhận lời mời tổ đội của " .. szPlayer);
 			return;
@@ -737,7 +739,6 @@ function tbXe:OnOpen()
 	self:RefreshControls();
 	self:ShowTab(self.szTab or "xe");
 	TxtEx_SetText(self.UIGROUP, self.TXT_INFO, self.szInfo or "");
-	Txt_SetTxt(self.UIGROUP, self.TXT_STATUS, self.szStatus or "Đang dừng");
 end
 
 function tbXe:OnClose()
@@ -769,6 +770,8 @@ function tbXe:OnButtonClick(szWnd, nParam)
 		self:ShowTab("xe");
 	elseif (szWnd == self.BTN_TABSKILL) then
 		self:ShowTab("skill");
+	elseif (szWnd == self.BTN_ONOFF) then
+		self:SetOn(nParam);
 	elseif (szWnd == self.BTN_TABENEMY) then
 		self:ShowTab("enemy");
 	elseif (self:EnemyButton(szWnd, nParam)) then
@@ -852,8 +855,41 @@ end
 ----------------------------------------------------------------------
 -- Chạy / dừng
 ----------------------------------------------------------------------
+-- Công tắc chung "Bật / Tắt Kéo xe"
+function tbXe:IsOn()
+	self:EnsureLoaded();
+	return self.bOn ~= 0;
+end
+
+function tbXe:SetOn(nOn)
+	self:EnsureLoaded();
+	self.bOn = (nOn == 1) and 1 or 0;
+	self:Save();
+	self:Log("BAT/TAT keo xe bOn=" .. self.bOn);
+	if (self:Visible()) then Btn_Check(self.UIGROUP, self.BTN_ONOFF, self.bOn); end
+	if (self.bOn == 1) then
+		self.bSuppressAuto = false;
+		self:Info("Kéo xe: BẬT. Các chức năng trong Alt+K hoạt động trở lại.");
+		UiManager:OpenWindow("UI_INFOBOARD", "<bclr=pink><color=white>Kéo xe: BẬT<color>");
+		pcall(self.AutoWatch, self);   -- có tổ đội thì theo sau ngay
+	else
+		-- dừng mọi thứ plugin đang làm (không đụng Ctrl+F do người chơi tự bật)
+		if (self.bRunning == 1) then self:Stop("Dừng theo sau."); end
+		self.bAutoStarted = false;
+		self:StopSelf();
+		self:StopManual();
+		self.tbTTPNav = nil;
+		self:Info("Kéo xe: TẮT. Toàn bộ chức năng Alt+K ngừng trên nhân vật này (tích lại để bật).");
+		UiManager:OpenWindow("UI_INFOBOARD", "<bclr=blue><color=white>Kéo xe: TẮT<color>");
+	end
+end
+
 function tbXe:Start()
 	self:EnsureLoaded();
+	if (self.bOn == 0) then
+		self:Info("Kéo xe đang TẮT (tích \"Bật Kéo xe\" trong Alt+K để bật).");
+		return;
+	end
 	self.bRunning  = 1;
 	self.nLastPath = 0;
 	self.tbPathTarget = nil;
@@ -1864,6 +1900,7 @@ end
 ----------------------------------------------------------------------
 function tbXe:AutoFightChangeSkill()
 	self:EnsureLoaded();
+	if (self.bOn == 0) then return false; end   -- Kéo xe tắt: để Ctrl+F gốc của game tự chọn chiêu
 	if (not self:HasSkillList()) then return false; end
 	self:CheckPending();
 	local nSkill = self:NextAttackSkill();
@@ -2308,6 +2345,10 @@ end
 
 function tbXe:ToggleSelfFight()
 	self:EnsureLoaded();
+	if (self.bOn == 0) then
+		self:Info("Kéo xe đang TẮT (tích \"Bật Kéo xe\" trong Alt+K để bật).");
+		return;
+	end
 	self:SetSelfFight((self.bSelfFight == 1) and 0 or 1);
 end
 
@@ -2332,6 +2373,10 @@ function tbXe:SelfTick()
 	if (not me or not me.szName or me.szName == "") then return; end
 	self:EnsureLoaded();
 	pcall(tbXe.CheckCfgFile, tbXe);
+	if (self.bOn == 0) then
+		self:ReleaseSelfTarget();
+		return;
+	end
 	pcall(self.PublishTarget, self);   -- cho đội viên bật "Đánh theo đội trưởng"
 	-- chỉ cho tài khoản không đang theo sau ai; game đang bật Tự động đánh thì không chen vào
 	if (self.bSelfFight ~= 1 or self.bRunning == 1 or me.nAutoFightState == 1) then
@@ -2731,7 +2776,7 @@ function tbXe:HookSayPanel()
 	local fnOld = uiSay.OnOpen;
 	self.fnSayHook = function(this, tbParam)
 		local r = fnOld(this, tbParam);
-		pcall(tbXe.OnSayOpen, tbXe, tbParam);
+		if (tbXe.bOn ~= 0) then pcall(tbXe.OnSayOpen, tbXe, tbParam); end
 		return r;
 	end
 	uiSay.OnOpen = self.fnSayHook;
@@ -2980,6 +3025,13 @@ function tbXe:AutoWatch()
 	pcall(self.CheckFollowTimer, self);
 	pcall(self.FlushLog, self);
 	self:EnsureLoaded();
+	if (self.bOn == 0) then
+		if (self.bRunning == 1) then
+			self.bAutoStarted = false;
+			self:Stop("Kéo xe đang TẮT, dừng theo sau.");
+		end
+		return;
+	end
 	local _, tbList = me.GetTeamInfo();
 	local bInTeam = (tbList ~= nil and #tbList > 0);
 
