@@ -5,6 +5,15 @@
 param([string]$Client = 'C:\KiemThe_Offline\client', [string]$GhiChu = '')
 
 $ErrorActionPreference = 'Stop'
+# git / gh có thể chưa nằm trong PATH của Windows: thêm các chỗ cài mặc định
+foreach ($d in "$env:ProgramFiles\Git\cmd", "${env:ProgramFiles(x86)}\Git\cmd", "$env:LOCALAPPDATA\Programs\Git\cmd",
+               "$env:ProgramFiles\GitHub CLI") {
+    if ($d -and (Test-Path $d) -and ($env:Path -notlike "*$d*")) { $env:Path = "$d;$env:Path" }
+}
+if (-not (Get-Command git -ErrorAction SilentlyContinue)) {
+    Write-Host 'Không tìm thấy git. Cài Git for Windows rồi chạy lại.' -ForegroundColor Red
+    exit 1
+}
 $repo = $PSScriptRoot
 Set-Location $repo
 
