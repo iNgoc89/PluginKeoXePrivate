@@ -157,6 +157,7 @@ function tbXe:Visible()
 end
 
 function tbXe:SetStatus(szText, szInfo)
+	if (szText ~= self.szStatus) then self:Log("KEO XE " .. tostring(szText)); end
 	self.szStatus = szText;
 	if (szInfo) then
 		self.szInfo = szInfo;
@@ -1149,7 +1150,7 @@ for _, t in ipairs({
 }) do
 	for _, nMap in ipairs(t[2]) do tbXe.BT_EXITS[nMap] = t[1]; end
 end
-tbXe.BT_STUCK_TIME = 4;    -- giây chạy mà không lại gần chủ party hơn -> coi là kẹt trong hậu doanh
+tbXe.BT_STUCK_TIME = 2;    -- giây chạy mà không lại gần chủ party hơn -> coi là kẹt trong hậu doanh
 tbXe.BT_NOPROG     = 1.5;  -- giây không lại gần cổng -> đổi cách đi (tìm đường <-> đi thẳng)
 tbXe.BT_RETRY      = 6;   -- giây đứng ở điểm ra mà chưa ra được (đang chờ hồi sức) -> bước ra rồi vào lại
 
@@ -1165,25 +1166,59 @@ function tbXe:BattleExits()
 end
 
 -- Trả về true nếu đang lo việc ra khỏi hậu doanh (không tìm đường tới chủ party lượt này)
+-- Server: chết trong Tống Kim thì hồi sinh ở hậu doanh nhưng KHÔNG đặt lại nFightState = 0
+-- (chỉ cổng vào hậu doanh mới đặt) -> sau khi chết phải tự nhớ là đang ở hậu doanh (bBtDied).
+tbXe.BT_JUMP = 15;   -- vị trí nhảy xa hơn số ô này giữa hai lượt = đã được dịch chuyển ra ngoài
+tbXe.BT_NEAR = 6;    -- đã tới sát chủ party trong khoảng này (ô) = không còn kẹt trong hậu doanh
+                     -- (nhật ký thật: chủ party đứng ngoài tường chỉ cách 17 ô mà vẫn kẹt)
+
+-- Gọi mỗi lượt khi đang nhớ "vừa chết trong Tống Kim": vị trí nhảy xa trong thời gian ngắn = đã qua cổng
+-- (kể cả người chơi tự bấm đi ra) -> bỏ nhớ
+function tbXe:BtTrackJump()
+	if (not self.bBtDied) then self.tbBtPos = nil; return; end
+	local nNow = NowSec();
+	local _, nMX, nMY = me.GetWorldPos();
+	local t = self.tbBtPos;
+	if (t and nNow - t[3] <= 1.5 and math.sqrt((nMX - t[1]) ^ 2 + (nMY - t[2]) ^ 2) > self.BT_JUMP) then
+		self:Log(string.format("TONG KIM vi tri nhay (%d,%d)->(%d,%d): da qua cong, khong con o hau doanh",
+			t[1], t[2], nMX, nMY));
+		self.bBtDied, self.tbBtExit, self.tbBtPos = nil, nil, nil;
+		return;
+	end
+	self.tbBtPos = { nMX, nMY, nNow };
+end
 function tbXe:BattleExit(nLX, nLY)
 	local tbExits = self:BattleExits();
-	if (not tbExits or me.nFightState ~= 0) then
-		if (self.tbBtExit and self.tbBtExit.tbGo) then
+	if (not tbExits) then self.bBtDied = nil; end
+	local _, nMX, nMY = me.GetWorldPos();
+	local nD = math.sqrt((nLX - nMX) ^ 2 + (nLY - nMY) ^ 2);
+	if (self.bBtDied and nD <= self.BT_NEAR) then
+		self:Log("TONG KIM da toi gan chu party sau khi chet -> coi nhu da ra hau doanh");
+		self.bBtDied = nil;
+	end
+	local w = self.tbBtExit;
+	-- đang chạy ra cổng mà vị trí nhảy xa: đã qua cổng (dịch chuyển ra đại doanh)
+	if (w and w.tbGo and w.nMX and math.sqrt((nMX - w.nMX) ^ 2 + (nMY - w.nMY) ^ 2) > self.BT_JUMP) then
+		self:Log(string.format("TONG KIM da ra khoi hau doanh (dich chuyen toi (%d,%d), nFightState=%s)",
+			nMX, nMY, tostring(me.nFightState)));
+		self.bBtDied, self.tbBtExit = nil, nil;
+		return false;
+	end
+	if (not tbExits or (me.nFightState ~= 0 and not self.bBtDied)) then
+		if (w and w.tbGo) then
 			self:Log("TONG KIM da ra khoi hau doanh (nFightState=" .. tostring(me.nFightState) .. ")");
 		end
 		self.tbBtExit = nil;
 		return false;
 	end
 	local nNow = NowSec();
-	local _, nMX, nMY = me.GetWorldPos();
-	local nD = math.sqrt((nLX - nMX) ^ 2 + (nLY - nMY) ^ 2);
-	local w = self.tbBtExit;
 	-- lâu không phải chạy theo (đang đứng cạnh chủ party): đo lại từ đầu
 	if (not w or (not w.tbGo and nNow - (w.nLastCall or 0) > 2)) then
 		w = { nBest = nD, nBestAt = nNow };
 		self.tbBtExit = w;
 	end
 	w.nLastCall = nNow;
+	w.nMX, w.nMY = nMX, nMY;
 	if (not w.tbGo) then
 		-- còn đang lại gần chủ party: cứ đi bình thường
 		if (nD < w.nBest - 3) then
@@ -1198,8 +1233,8 @@ function tbXe:BattleExit(nLX, nLY)
 		end
 		w.nArriveAt, w.nPathAt = nil, 0;
 		self:Info("Đang ở hậu doanh Tống Kim, chạy ra điểm ra trận để theo chủ party.");
-		self:Log(string.format("TONG KIM ra hau doanh: toi (%d,%d), dang o (%d,%d), chu party (%d,%d)",
-			w.tbGo[1], w.tbGo[2], nMX, nMY, nLX, nLY));
+		self:Log(string.format("TONG KIM ra hau doanh: toi (%d,%d), dang o (%d,%d), chu party (%d,%d), nFightState=%s, vua_chet=%s",
+			w.tbGo[1], w.tbGo[2], nMX, nMY, nLX, nLY, tostring(me.nFightState), tostring(self.bBtDied == true)));
 	end
 	local p = w.tbGo;
 	local nToExit = math.sqrt((p[1] - nMX) ^ 2 + (p[2] - nMY) ^ 2);
@@ -2531,6 +2566,11 @@ function tbXe:TryQianKun(szLeader, nLeaderMap)
 		self.szQKFWhy = "tắt";
 		return false;
 	end
+	if (self:BattleExits()) then
+		-- Tống Kim không cho dùng Càn khôn phù (dùng chỉ phí thời gian đứng chờ hộp thoại)
+		self.szQKFWhy = "không dùng được trong Tống Kim";
+		return false;
+	end
 	local pItem = FindBagItem(self.QKF_PARTS);
 	if (not pItem) then
 		self.szQKFWhy = "không có";
@@ -2786,6 +2826,14 @@ function tbXe:OnTimerBody()
 	-- Chết
 	if (me.IsDead() == 1) then
 		self:FightOff();
+		if (self:BattleExits()) then
+			-- Tống Kim: sẽ hồi sinh ở hậu doanh (nFightState vẫn là 1) -> nhớ để tự chạy ra
+			if (not self.bBtDied) then
+				self:Log("TONG KIM da chet -> se hoi sinh o hau doanh, sau do tu chay ra (nFightState=" ..
+					tostring(me.nFightState) .. ", hoi_sinh=" .. tostring(self.bRevive) .. ")");
+			end
+			self.bBtDied, self.tbBtExit, self.tbBtPos = true, nil, nil;   -- (hồi sinh cũng là một lần "nhảy")
+		end
 		if (self.bRevive == 1) then
 			self:SetStatus("Đã chết, hồi sinh rồi chạy lại");
 			me.SendClientCmdRevive(0);
@@ -2795,6 +2843,7 @@ function tbXe:OnTimerBody()
 		self:Stop("Nhân vật đã chết, dừng kéo xe.", 1);
 		return 0;
 	end
+	pcall(self.BtTrackJump, self);
 
 	local szLeader, szWhy = self:GetLeaderName();
 	if (not szLeader) then
