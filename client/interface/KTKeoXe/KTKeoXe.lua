@@ -23,14 +23,12 @@ tbXe.EDT_INTERVAL  = "EdtInterval";
 tbXe.BTN_REVIVE    = "BtnRevive";
 tbXe.BTN_STICK     = "BtnStick";
 tbXe.BTN_AUTOSTART = "BtnAutoStart";
-tbXe.BTN_MANUAL    = "BtnManual";
 tbXe.BTN_SELFFIGHT = "BtnSelfFight";
 tbXe.BTN_FOOTFIGHT = "BtnFootFight";
+tbXe.BTN_REPAIR    = "BtnRepair";     -- tự sửa đồ bằng Kim Tê
 -- Thẻ
 tbXe.WND_XE        = "WndXe";
-tbXe.WND_SKILL     = "WndSkill";
 tbXe.BTN_TABXE     = "BtnTabXe";
-tbXe.BTN_TABSKILL  = "BtnTabSkill";
 tbXe.WND_ENEMY     = "WndEnemy";
 tbXe.BTN_TABENEMY  = "BtnTabEnemy";
 tbXe.TXT_ENEMYHINT = "TxtEnemyHint";
@@ -47,15 +45,6 @@ tbXe.ENEMY_BTNS = {
 		"Bỏ quái thường: chỉ đánh tinh anh, thủ lĩnh và người chơi.",
 		"Không bỏ quái thường." },
 };
--- Thẻ Kỹ năng
-tbXe.CMB_SKILL      = "CmbSkill";
-tbXe.EDT_SKILLRANGE = "EdtSkillRange";
-tbXe.BTN_SKILLADD   = "BtnSkillAdd";
-tbXe.LST_SKILL      = "LstSkill";
-tbXe.BTN_SKILLUP    = "BtnSkillUp";
-tbXe.BTN_SKILLDOWN  = "BtnSkillDown";
-tbXe.BTN_SKILLDEL   = "BtnSkillDel";
-tbXe.TXT_SKILLHINT  = "TxtSkillHint";
 tbXe.DEFAULT_RANGE  = 520;
 tbXe.BTN_ONOFF     = "BtnOnOff";   -- Bật / Tắt Kéo xe (thay cho dòng trạng thái cũ)
 tbXe.TXT_TEAMLIST  = "TxtTeamList";
@@ -83,6 +72,14 @@ tbXe.tbLastPos  = tbXe.tbLastPos or nil;   -- vị trí cuối cùng thấy ch�
 ----------------------------------------------------------------------
 -- Tiện ích
 ----------------------------------------------------------------------
+-- Thời gian tính bằng giây có phần lẻ (GetTime chỉ có giây chẵn)
+local function NowSec()
+	if (GetFrame) then
+		return GetFrame() / Env.GAME_FPS;
+	end
+	return GetTime();
+end
+
 local function Clamp(n, nMin, nMax, nDefault)
 	n = tonumber(n);
 	if (not n) then return nDefault; end
@@ -171,13 +168,90 @@ function tbXe:SetStatus(szText, szInfo)
 end
 
 function tbXe:FightOn()
+	if (self.tbRepair) then return; end   -- đang sửa đồ bằng Kim Tê: chờ sửa xong mới bật lại
 	if (me.nAutoFightState ~= 1 and me.nFightState == 1 and me.IsDead() == 0) then
+		self.bHeadHidden = nil;
+		self.nQuietUntil = NowSec() + 1.5;   -- bật do plugin: không in "Tự động đánh" ra kênh chat
 		AutoAi:UpdateCfg(Ui.tbLogic.tbAutoFightData:ShortKey());
 	end
 end
 
+-- Chữ "Tự động đánh" trên đầu là hiệu ứng AutoAi.HEAD_STATE_SKILLID game gắn khi bật Ctrl+F
+-- (auto_fight.lua AI_InitAttack). Ctrl+F do Kéo xe bật thì gỡ đi; chỉ là hình hiển thị, AI vẫn chạy.
+tbXe.HEAD_SKILL_DEFAULT = 94;
+function tbXe:HideFightHead()
+	if (me.nAutoFightState ~= 1 or self.bHeadHidden) then return; end
+	local nId = tonumber(AutoAi.HEAD_STATE_SKILLID) or self.HEAD_SKILL_DEFAULT;
+	local bOk = pcall(me.RemoveSkillEffect, nId);
+	self.bHeadHidden = true;
+	self:Log("CTRL+F bat boi keo xe -> go chu tren dau (hieu ung " .. nId .. ", ok=" .. tostring(bOk) .. ")");
+end
+
+-- Game gắn chữ trên đầu + in "Tự động đánh" / "Ngừng tự đánh" mỗi lần bật / tắt Ctrl+F (auto_fight.lua
+-- AI_InitAttack). Móc AI_InitAttack lúc chạy (không sửa file gốc): Ctrl+F do plugin bật / tắt thì làm đúng
+-- các bước của AI_InitAttack trừ phần in chữ / gắn chữ trên đầu (game không cho thay me.Msg).
+function tbXe:HookInitAttack()
+	if (type(AutoAi.AI_InitAttack) ~= "function" or AutoAi.AI_InitAttack == self.fnMyInitAttack) then return; end
+	self.fnOrigInitAttack = AutoAi.AI_InitAttack;
+	self.fnMyInitAttack = function(tbAi, nAttack, ...)
+		tbXe.bHeadHidden = nil;
+		if (tbXe:IsQuietFight()) then
+			local bOk, szErr = pcall(tbXe.InitAttackQuiet, tbXe, tbAi, nAttack);
+			if (not tbXe.bQuietLogged or not bOk) then
+				tbXe.bQuietLogged = true;
+				tbXe:Log("CTRL+F khoi dong khong thong bao (bat=" .. tostring(nAttack) .. "): "
+					.. (bOk and "duoc" or ("LOI " .. tostring(szErr) .. " -> dung ham goc")));
+			end
+			if (bOk) then
+				if (nAttack == 1) then tbXe.bHeadHidden = true; end
+				return;
+			end
+		end
+		return tbXe.fnOrigInitAttack(tbAi, nAttack, ...);
+	end
+	AutoAi.AI_InitAttack = self.fnMyInitAttack;
+end
+
+-- Đúng như AutoAi:AI_InitAttack của game, bỏ: Log:Ui_SendLog, me.AddSkillEffect (chữ trên đầu), me.Msg
+function tbXe:InitAttackQuiet(tbAi, nAttack)
+	for _, sz in ipairs({ "nSec0", "nSec1", "nSec2", "nSec3", "nSec4", "nSec5", "nSec6", "nYe1", "nYe2", "nYe3",
+		"nYe4", "nYe5", "nYe6", "nX1", "nY1", "TimeLost", "IsRead", "BookNum", "read_now", "Move_Time" }) do
+		tbAi[sz] = 0;
+	end
+	AutoAi:BookInfo();
+	AutoAi.LockAi(0);
+	local nHead = tonumber(tbAi.HEAD_STATE_SKILLID) or self.HEAD_SKILL_DEFAULT;
+	if (nAttack == 1) then
+		tbAi.ncurmana = tbAi.ncurmana or me.nCurMana;   -- ChangeSkill so sánh với giá trị này
+		tbAi:ChangeSkill();
+		if (nTargetIndex == 1) then   -- (biến toàn cục như trong bản gốc)
+			AutoAi.LockAi(nTargetIndex);
+		else
+			tbAi:InitKeepRange();
+		end
+		pcall(me.RemoveSkillEffect, nHead);
+		local tbSkillInfo = KFightSkill.GetSkillInfo(me.nLeftSkill, 1);
+		if (tbSkillInfo and tbSkillInfo.nHorseLimited == 1 and me.GetNpc().nIsRideHorse == 1) then
+			Switch("horse");
+		end
+	else
+		me.RemoveSkillEffect(nHead);
+	end
+	AutoAi.ProcessHandCommand("auto_pick", nAttack);
+	AutoAi.ProcessHandCommand("auto_drug", nAttack);
+end
+
+-- Ctrl+F đang do plugin bật / tắt (kéo xe, tự đánh quanh mình, hoặc vừa gọi FightOn / FightOff)?
+-- Người chơi tự bấm Ctrl+F khi không kéo xe thì game vẫn báo như cũ.
+function tbXe:IsQuietFight()
+	if (NowSec() < (self.nQuietUntil or 0)) then return true; end   -- vừa do plugin bật / tắt
+	if (self.bOn == 0) then return false; end
+	return self.bRunning == 1 or self.bSelfCtrlF == true;
+end
+
 function tbXe:FightOff()
 	if (me.nAutoFightState == 1) then
+		self.nQuietUntil = NowSec() + 1.5;   -- tắt do plugin: không in "Ngừng tự đánh"
 		AutoAi.ProcessHandCommand("auto_fight", 0);
 	end
 	AutoAi.SetTargetIndex(0);
@@ -208,10 +282,10 @@ function tbXe:Defaults()
 	self.bAutoAccept = 0;   -- tự nhận lời mời của chủ party: mỗi tài khoản tự bật
 	self.bUseQKF     = 1;   -- dùng Càn khôn phù bay tới cạnh chủ party
 	self.bUseTTP     = 1;   -- dùng Truyền tống phù vô hạn rút ngắn đường
-	self.bManual     = 1;   -- đánh tay: tự chọn quái và đánh, không bật Tự động đánh của game
 	self.bSelfFight  = 0;   -- tài khoản chính: tự đánh quanh mình khi đứng yên
 	self.bFootFight  = 0;   -- 1 = xuống ngựa rồi đánh, 0 = đánh trên ngựa
-	self.tbSkillList = {};  -- thẻ Kỹ năng: { {nId, nRange}, ... } theo thứ tự ưu tiên
+	self.bRepair     = 1;   -- tự sửa đồ bằng Kim Tê khi độ bền thấp
+	self.tbSkillList = {};  -- (thẻ Kỹ năng đã bỏ: luôn trống, chiêu đánh do Ctrl+F của game chọn)
 	-- thẻ Đối thủ (như tab Enemy của Auto PK Pro). Ưu tiên: đánh theo đội trưởng > ưu tiên người chơi
 	-- > bỏ quái phản đòn > bỏ quái thường
 	self.bEnPlayer    = 1;  -- ưu tiên người chơi
@@ -229,9 +303,9 @@ function tbXe:Save()
 		nFight = self.nFight, bBuff = self.bBuff, szSkills = self.szSkills,
 		nInterval = self.nInterval, bRevive = self.bRevive, bStick = self.bStick,
 		bOn = self.bOn, bAutoStart = self.bAutoStart, bAutoAccept = self.bAutoAccept,
-		bUseQKF = self.bUseQKF, bUseTTP = self.bUseTTP, bManual = self.bManual,
+		bUseQKF = self.bUseQKF, bUseTTP = self.bUseTTP,
 		bSelfFight = self.bSelfFight, bFootFight = self.bFootFight,
-		tbSkillList = self.tbSkillList,
+		bRepair = self.bRepair,
 		bEnPlayer = self.bEnPlayer,
 		bEnNoReflect = self.bEnNoReflect, bEnNoNormal = self.bEnNoNormal,
 	};
@@ -249,9 +323,9 @@ function tbXe:CheckCfgFile()
 	local szData = KFile.ReadTxtFile(self:FilePath());
 	if (szData and self.szFileData and szData ~= self.szFileData) then
 		self:Log("NAP LAI cau hinh vi file da doi");
-		local szTab, nSel = self.szTab, self.nSkillSel;
+		local szTab = self.szTab;
 		self:Load();
-		self.szTab, self.nSkillSel = szTab, nSel;
+		self.szTab = szTab;
 		self:ResetRotation();
 	end
 end
@@ -266,7 +340,7 @@ function tbXe:Load()
 	if (type(tbData) ~= "table") then return; end
 	-- (szLeader không còn: luôn theo chủ party; Càn khôn phù / Truyền tống phù luôn dùng khi theo sau
 	--  -> bỏ qua các giá trị này nếu bản cũ đã lưu)
-	for _, szKey in ipairs({ "nMode", "nFollow", "nFight", "bBuff", "szSkills", "nInterval", "bRevive", "bStick", "bAutoStart", "bAutoAccept", "bManual", "bSelfFight", "bFootFight",
+	for _, szKey in ipairs({ "nMode", "nFollow", "nFight", "bBuff", "szSkills", "nInterval", "bRevive", "bStick", "bAutoStart", "bAutoAccept", "bSelfFight", "bFootFight", "bRepair",
 		"bEnPlayer", "bEnNoReflect", "bEnNoNormal", "bOn" }) do
 		if (tbData[szKey] ~= nil) then
 			self[szKey] = tbData[szKey];
@@ -274,14 +348,7 @@ function tbXe:Load()
 	end
 	self.szLeader = "";
 	self.bUseQKF, self.bUseTTP = 1, 1;
-	if (type(tbData.tbSkillList) == "table") then
-		self.tbSkillList = {};
-		for _, t in ipairs(tbData.tbSkillList) do
-			if (type(t) == "table" and tonumber(t[1])) then
-				table.insert(self.tbSkillList, { tonumber(t[1]), tonumber(t[2]) or self.DEFAULT_RANGE });
-			end
-		end
-	end
+	-- (bManual / tbSkillList của bản cũ: bỏ qua, nhân vật theo sau luôn đánh bằng Ctrl+F)
 end
 
 function tbXe:EnsureLoaded()
@@ -311,9 +378,9 @@ function tbXe:FillForm()
 	Btn_Check(self.UIGROUP, self.BTN_STICK, self.bStick);
 	Btn_Check(self.UIGROUP, self.BTN_AUTOSTART, self.bAutoStart);
 	Btn_Check(self.UIGROUP, self.BTN_AUTOACCEPT, self.bAutoAccept);
-	Btn_Check(self.UIGROUP, self.BTN_MANUAL, self.bManual);
 	Btn_Check(self.UIGROUP, self.BTN_SELFFIGHT, self.bSelfFight);
 	Btn_Check(self.UIGROUP, self.BTN_FOOTFIGHT, self.bFootFight);
+	Btn_Check(self.UIGROUP, self.BTN_REPAIR, self.bRepair);
 	Btn_Check(self.UIGROUP, self.BTN_ONOFF, (self.bOn ~= 0) and 1 or 0);
 	for _, tb in ipairs(self.ENEMY_BTNS) do
 		Btn_Check(self.UIGROUP, tb[1], self[tb[2]] or 0);
@@ -513,37 +580,28 @@ function tbXe:HookInvite()
 end
 
 ----------------------------------------------------------------------
--- Thẻ: "Kéo xe" / "Kỹ năng"
+-- Thẻ: "Kéo xe" / "Đối thủ"
 ----------------------------------------------------------------------
 function tbXe:ShowTab(szTab)
 	self.szTab = szTab;
-	if (szTab ~= "skill" and szTab ~= "enemy") then szTab = "xe"; self.szTab = szTab; end
+	if (szTab ~= "enemy") then szTab = "xe"; self.szTab = szTab; end
 	Wnd_Hide(self.UIGROUP, self.WND_XE);
-	Wnd_Hide(self.UIGROUP, self.WND_SKILL);
 	Wnd_Hide(self.UIGROUP, self.WND_ENEMY);
-	if (szTab == "skill") then
-		Wnd_Show(self.UIGROUP, self.WND_SKILL);
-		self:FillSkillCombo();
-		self:RefreshSkillList();
-	elseif (szTab == "enemy") then
+	if (szTab == "enemy") then
 		Wnd_Show(self.UIGROUP, self.WND_ENEMY);
 		TxtEx_SetText(self.UIGROUP, self.TXT_ENEMYHINT,
 			"<color=gray>Cài riêng cho từng nhân vật. Bỏ tích \"Đánh theo đội trưởng\": khi kéo xe chỉ đi theo " ..
-			"(+ buff), không đánh. Ô trên được ưu tiên hơn ô dưới: đánh theo đội trưởng thì vẫn đánh mục tiêu " ..
-			"của đội trưởng dù đã tích bỏ quái thường / quái phản đòn; đội trưởng không đánh gì thì tự chọn theo " ..
-			"các ô dưới. Chọn mục tiêu áp dụng cho \"Đánh tay\" và \"Tự đánh quanh mình\" (Ctrl+F của game tự chọn). " ..
+			"(+ buff), không đánh. Tích: tới chỗ đội trưởng thì bật Ctrl+F của game để đánh, đi theo thì tắt. " ..
+			"Kéo xe và \"Tự đánh quanh mình\" đều đánh bằng Ctrl+F nên game tự chọn mục tiêu: ba ô dưới hiện chỉ dùng " ..
+			"để xét có quái quanh đội trưởng khi tích \"Đánh dưới ngựa\". " ..
 			"Đội trưởng cũng phải chạy Kéo xe trên cùng máy.<color>");
 	else
 		Wnd_Show(self.UIGROUP, self.WND_XE);
 	end
 	Btn_Check(self.UIGROUP, self.BTN_TABXE, (szTab == "xe") and 1 or 0);
-	Btn_Check(self.UIGROUP, self.BTN_TABSKILL, (szTab == "skill") and 1 or 0);
 	Btn_Check(self.UIGROUP, self.BTN_TABENEMY, (szTab == "enemy") and 1 or 0);
 end
 
-----------------------------------------------------------------------
--- Thẻ Kỹ năng: danh sách chiêu đánh riêng của nhân vật (ưu tiên từ trên xuống)
-----------------------------------------------------------------------
 local function SkillName(nId)
 	local bOk, szName = pcall(KFightSkill.GetSkillName, nId);
 	if (bOk and type(szName) == "string" and szName ~= "") then return szName; end
@@ -566,22 +624,6 @@ function tbXe:LearnedSkills()
 		end
 	end
 	return tbIds;
-end
-
-function tbXe:FillSkillCombo()
-	self.tbCmbIds = self:LearnedSkills();
-	ClearComboBoxItem(self.UIGROUP, self.CMB_SKILL);
-	for i, nId in ipairs(self.tbCmbIds) do
-		ComboBoxAddItem(self.UIGROUP, self.CMB_SKILL, i, SkillName(nId));
-	end
-	if (not self.nCmbSel or not self.tbCmbIds[self.nCmbSel]) then
-		self.nCmbSel = (#self.tbCmbIds > 0) and 1 or nil;
-	end
-	if (self.nCmbSel) then
-		-- ô chọn của game đánh số từ 0 (AutoThief cũng dùng tbCityMap[nIndex + 1])
-		ComboBoxSelectItem(self.UIGROUP, self.CMB_SKILL, self.nCmbSel - 1);
-	end
-	Edt_SetInt(self.UIGROUP, self.EDT_SKILLRANGE, self.nRangeInput or self.DEFAULT_RANGE);
 end
 
 -- Thẻ Kéo xe: ô chọn chiêu buff / hồi máu (mục đầu "(Không dùng)", sau đó các chiêu acc đã học)
@@ -626,89 +668,11 @@ end
 
 function tbXe:OnComboBoxIndexChange(szWnd, nIndex)
 	if (ToMain(self, "OnComboBoxIndexChange")) then return tbXe:OnComboBoxIndexChange(szWnd, nIndex); end
-	if (szWnd == self.CMB_SKILL) then
-		self.nCmbSel = nIndex + 1;   -- nIndex của game bắt đầu từ 0, tbCmbIds bắt đầu từ 1
-	elseif (szWnd == self.CMB_BUFF and not self.bFillingBuff) then
+	if (szWnd == self.CMB_BUFF and not self.bFillingBuff) then
 		local nId = (nIndex > 0) and self.tbBuffIds and self.tbBuffIds[nIndex];
 		self.szSkills = nId and tostring(nId) or "";
 		self:Save();
 	end
-end
-
-function tbXe:RefreshSkillList()
-	Lst_Clear(self.UIGROUP, self.LST_SKILL);
-	for i, t in ipairs(self.tbSkillList or {}) do
-		Lst_SetCell(self.UIGROUP, self.LST_SKILL, i, 0, SkillName(t[1]));
-		Lst_SetCell(self.UIGROUP, self.LST_SKILL, i, 1, tostring(t[2]));
-	end
-	if (self.nSkillSel and self.tbSkillList[self.nSkillSel]) then
-		Lst_SetCurKey(self.UIGROUP, self.LST_SKILL, self.nSkillSel);
-	end
-	TxtEx_SetText(self.UIGROUP, self.TXT_SKILLHINT,
-		"<color=gray>Khi đánh, trong các chiêu đã hồi xong luôn dùng chiêu có thời gian hồi dài nhất trước " ..
-		"(bằng nhau thì theo thứ tự từ trên xuống). " ..
-		"Danh sách trống: dùng chiêu trong bảng Ctrl+F. Áp dụng cho \"Đánh tay\" và \"Tự đánh quanh mình\". " ..
-		"Thêm lại một chiêu đã có để sửa tầm đánh.<color>");
-end
-
-function tbXe:SelectedSkillRow()
-	local nKey = Lst_GetCurKey(self.UIGROUP, self.LST_SKILL);
-	if (nKey and self.tbSkillList[nKey]) then return nKey; end
-	return nil;
-end
-
-function tbXe:SkillAdd()
-	local nId = self.nCmbSel and self.tbCmbIds and self.tbCmbIds[self.nCmbSel];
-	if (not nId) then
-		self:Info("Chưa chọn chiêu thức.");
-		return;
-	end
-	local nRange = Clamp(Edt_GetInt(self.UIGROUP, self.EDT_SKILLRANGE), 50, 3000, self.DEFAULT_RANGE);
-	self.nRangeInput = nRange;
-	Edt_SetInt(self.UIGROUP, self.EDT_SKILLRANGE, nRange);
-	for i, t in ipairs(self.tbSkillList) do
-		if (t[1] == nId) then
-			t[2] = nRange;   -- đã có: sửa tầm đánh
-			self.nSkillSel = i;
-			self:Save();
-			self:RefreshSkillList();
-			return;
-		end
-	end
-	table.insert(self.tbSkillList, { nId, nRange });
-	self.nSkillSel = #self.tbSkillList;
-	self:ResetRotation();
-	self:Save();
-	self:RefreshSkillList();
-end
-
-function tbXe:SkillMove(nDelta)
-	local i = self:SelectedSkillRow();
-	if (not i) then
-		self:Info("Chọn một chiêu trong danh sách trước.");
-		return;
-	end
-	local j = i + nDelta;
-	if (j < 1 or j > #self.tbSkillList) then return; end
-	self.tbSkillList[i], self.tbSkillList[j] = self.tbSkillList[j], self.tbSkillList[i];
-	self.nSkillSel = j;
-	self:ResetRotation();
-	self:Save();
-	self:RefreshSkillList();
-end
-
-function tbXe:SkillDelete()
-	local i = self:SelectedSkillRow();
-	if (not i) then
-		self:Info("Chọn một chiêu trong danh sách trước.");
-		return;
-	end
-	table.remove(self.tbSkillList, i);
-	self.nSkillSel = math.min(i, #self.tbSkillList);
-	if (self.nSkillSel < 1) then self.nSkillSel = nil; end
-	self:ResetRotation();
-	self:Save();
-	self:RefreshSkillList();
 end
 
 -- Tầm đánh của chiêu (theo thẻ Kỹ năng; không có thì tầm mặc định của Tự động đánh)
@@ -769,22 +733,12 @@ function tbXe:OnButtonClick(szWnd, nParam)
 		UiManager:CloseWindow(Ui.UI_KTKEOXE);
 	elseif (szWnd == self.BTN_TABXE) then
 		self:ShowTab("xe");
-	elseif (szWnd == self.BTN_TABSKILL) then
-		self:ShowTab("skill");
 	elseif (szWnd == self.BTN_ONOFF) then
 		self:SetOn(nParam);
 	elseif (szWnd == self.BTN_TABENEMY) then
 		self:ShowTab("enemy");
 	elseif (self:EnemyButton(szWnd, nParam)) then
 		-- ô của thẻ Đối thủ (đã xử lý trong EnemyButton)
-	elseif (szWnd == self.BTN_SKILLADD) then
-		self:SkillAdd();
-	elseif (szWnd == self.BTN_SKILLUP) then
-		self:SkillMove(-1);
-	elseif (szWnd == self.BTN_SKILLDOWN) then
-		self:SkillMove(1);
-	elseif (szWnd == self.BTN_SKILLDEL) then
-		self:SkillDelete();
 	elseif (szWnd == self.BTN_MODEFIGHT) then
 		-- tích: đánh theo chủ party; bỏ tích: chỉ đi theo (buff theo ô "Tự dùng chiêu buff")
 		self.nMode = (nParam == 1) and 1 or 2;
@@ -818,15 +772,6 @@ function tbXe:OnButtonClick(szWnd, nParam)
 		self:Info((nParam == 1) and "Tài khoản này: BẬT tự nhận lời mời của chủ party."
 			or "Tài khoản này: TẮT tự nhận lời mời.");
 		self:RefreshTeamList(true);
-	elseif (szWnd == self.BTN_MANUAL) then
-		self.bManual = nParam;
-		self:Save();
-		if (self.bRunning == 1) then
-			self:FightOff();
-			self:StopManual();
-		end
-		self:Info((nParam == 1) and "Đánh tay: tự đánh quái quanh chủ party, không bật Tự động đánh."
-			or "Dùng Tự động đánh của game khi đánh theo.");
 	elseif (szWnd == self.BTN_SELFFIGHT) then
 		self:SetSelfFight(nParam);
 	elseif (szWnd == self.BTN_FOOTFIGHT) then
@@ -834,6 +779,12 @@ function tbXe:OnButtonClick(szWnd, nParam)
 		self:Save();
 		self:Info((nParam == 1) and "Đánh dưới ngựa: xuống ngựa rồi mới đánh."
 			or "Đánh trên ngựa: lên ngựa và đánh trên ngựa.");
+	elseif (szWnd == self.BTN_REPAIR) then
+		self.bRepair = nParam;
+		self:Save();
+		self.nRepairNext = 0;
+		self:Info((nParam == 1) and "Tự sửa đồ bằng Kim Tê: BẬT (trang bị dưới 50% độ bền thì tạm tắt Ctrl+F để sửa)."
+			or "Tự sửa đồ bằng Kim Tê: TẮT.");
 	elseif (szWnd == self.BTN_AUTOSTART) then
 		-- bật/tắt theo sau (thay cho nút Bắt đầu/Dừng)
 		self.bAutoStart = nParam;
@@ -880,15 +831,21 @@ function tbXe:SetOn(nOn)
 		self:StopSelf();
 		self:StopManual();
 		self.tbTTPNav = nil;
-		self:Info("Kéo xe: TẮT. Toàn bộ chức năng Alt+K ngừng trên nhân vật này (tích lại để bật).");
+		self:Info("Kéo xe: TẮT. Toàn bộ chức năng Alt+K ngừng trên nhân vật này (Alt+J hoặc tích lại để bật).");
 		UiManager:OpenWindow("UI_INFOBOARD", "<bclr=blue><color=white>Kéo xe: TẮT<color>");
 	end
+end
+
+-- Phím Alt+J: đảo công tắc chung Bật / Tắt Kéo xe
+function tbXe:ToggleOn()
+	self:EnsureLoaded();
+	self:SetOn((self.bOn == 0) and 1 or 0);
 end
 
 function tbXe:Start()
 	self:EnsureLoaded();
 	if (self.bOn == 0) then
-		self:Info("Kéo xe đang TẮT (tích \"Bật Kéo xe\" trong Alt+K để bật).");
+		self:Info("Kéo xe đang TẮT (Alt+J hoặc tích \"Bật Kéo xe\" trong Alt+K để bật).");
 		return;
 	end
 	self.bRunning  = 1;
@@ -1107,13 +1064,6 @@ end
 ----------------------------------------------------------------------
 -- Vòng lặp chính
 ----------------------------------------------------------------------
--- Thời gian tính bằng giây có phần lẻ (GetTime chỉ có giây chẵn)
-local function NowSec()
-	if (GetFrame) then
-		return GetFrame() / Env.GAME_FPS;
-	end
-	return GetTime();
-end
 
 tbXe.PATH_MIN_GAP  = 0.25;  -- không tìm đường lại nhanh hơn mức này
 tbXe.PATH_MAX_GAP  = 0.6;   -- dù chủ party đứng yên, vẫn tìm đường lại sau mức này
@@ -1301,8 +1251,7 @@ function tbXe:GoToLeaderPos(nX, nY, nDist)
 end
 
 ----------------------------------------------------------------------
--- Đánh tay: tự chọn quái quanh chủ party và đặt chiêu + mục tiêu như Ctrl+F,
--- không bật "Tự động đánh" của game. Chiêu và ngưỡng bơm máu/mana lấy theo bảng Ctrl+F.
+-- Bơm máu/mana khi plugin tự điều khiển (bám theo chủ party, tự đánh quanh mình): ngưỡng lấy theo bảng Ctrl+F.
 ----------------------------------------------------------------------
 tbXe.MANUAL_GAP   = 0.5;   -- giây giữa hai lệnh đánh cùng một mục tiêu
 tbXe.POTION_GAP   = 1.5;   -- giây giữa hai lần uống bình
@@ -1928,59 +1877,6 @@ function tbXe:SkillStateText()
 	return table.concat(tb, ", ") .. " ngua=" .. tostring(bRiding);
 end
 
-----------------------------------------------------------------------
--- Tự động đánh của game (Ctrl+F): khi thẻ Kỹ năng có chiêu thì dùng danh sách này thay PK1/PK2.
--- Móc vào AutoAi:ChangeSkill lúc chạy (không sửa file gốc); danh sách trống thì để game chọn như cũ.
-----------------------------------------------------------------------
-function tbXe:AutoFightChangeSkill()
-	self:EnsureLoaded();
-	if (self.bOn == 0) then return false; end   -- Kéo xe tắt: để Ctrl+F gốc của game tự chọn chiêu
-	if (not self:HasSkillList()) then return false; end
-	self:CheckPending();
-	local nSkill = self:NextAttackSkill();
-	if (not nSkill) then return true; end   -- mọi chiêu đang hồi: không làm gì, không dùng PK1/PK2
-	-- mục tiêu Ctrl+F vừa đặt (game không chọn NPC khi tự đánh nên GetSelectNpc thường rỗng)
-	local nTarget = self.nAiTarget;
-	if (not nTarget or nTarget <= 0) then
-		nTarget = nil;
-		local bOk, pSel = pcall(me.GetSelectNpc);
-		if (bOk and pSel and pSel.nIndex) then nTarget = pSel.nIndex; end
-	end
-	self:EndRightWatch(nSkill);
-	if (IsRightOnly(nSkill) and self:RightMode(nSkill) ~= "active" and nTarget and nTarget > 0) then
-		-- chiêu tay phải: ra lệnh trực tiếp vào mục tiêu
-		local bReady, bIdle = (me.CanCastSkill(nSkill) == 1), (self:IsCasting() ~= true);
-		self:Log(string.format("CTRL+F chieu=%d muc_tieu=%s tay_phai=true cach=do", nSkill, tostring(nTarget)));
-		AutoAi.DoAttack(nSkill, nTarget);
-		self:WatchRightCast(nSkill, nTarget, bIdle);
-		self:NoteCast(nSkill, nTarget, bReady, bIdle);
-		return true;
-	end
-	-- không biết mục tiêu: đặt làm chiêu đang dùng như Ctrl+F gốc (không bỏ trống để nhân vật đứng yên)
-	if (self.nLastAfSkill ~= nSkill) then
-		self.nLastAfSkill = nSkill;
-		self:Log(string.format("CTRL+F chieu=%d muc_tieu=%s tay_phai=%s cach=active",
-			nSkill, tostring(nTarget), tostring(IsRightOnly(nSkill))));
-	end
-	if (IsRightOnly(nSkill) and nTarget and nTarget > 0) then
-		self:WatchRightCast(nSkill, nTarget, self:IsCasting() ~= true);
-	end
-	self:NoteCast(nSkill, nTarget);
-	AutoAi.SetActiveSkill(nSkill, self:SkillRange(nSkill));
-	return true;
-end
-
-function tbXe:HookAutoFightSkill()
-	if (type(AutoAi.ChangeSkill) ~= "function" or AutoAi.ChangeSkill == self.fnMyChangeSkill) then return; end
-	self.fnOrigChangeSkill = AutoAi.ChangeSkill;
-	self.fnMyChangeSkill = function(tbAi, ...)
-		local bOk, bDone = pcall(tbXe.AutoFightChangeSkill, tbXe);
-		if (bOk and bDone) then return; end
-		return tbXe.fnOrigChangeSkill(tbAi, ...);
-	end
-	AutoAi.ChangeSkill = self.fnMyChangeSkill;
-end
-
 -- Ghi lại mục tiêu mà Tự động đánh (Ctrl+F) đặt cho game (game không có hàm đọc lại mục tiêu)
 function tbXe:HookTargetIndex()
 	if (type(AutoAi.SetTargetIndex) ~= "function" or AutoAi.SetTargetIndex == self.fnMySetTarget) then return; end
@@ -2241,11 +2137,6 @@ function tbXe:PickTargetAround(nCX, nCY, nRadius, nKeep)
 	return nBest, nBX, nBY;
 end
 
--- Quái đánh được gần chủ party nhất (trong bán kính đánh); ưu tiên giữ mục tiêu đang đánh
-function tbXe:PickTarget(nLMpsX, nLMpsY)
-	return (self:PickTargetAround(nLMpsX, nLMpsY, self.nFight, self.nManualTarget));
-end
-
 function tbXe:StopManual()
 	if (self.nManualTarget) then
 		self.nManualTarget = nil;
@@ -2253,60 +2144,9 @@ function tbXe:StopManual()
 	end
 end
 
--- Trả về true nếu đang đánh một mục tiêu
-function tbXe:ManualFight(nLMpsX, nLMpsY)
-	-- Tự động đánh của game đang bật thì tắt (không gọi FightOff vì nó xoá mục tiêu mỗi lần)
-	if (me.nAutoFightState == 1) then
-		AutoAi.ProcessHandCommand("auto_fight", 0);
-	end
-	self:AutoPotion();
-	self:ReleaseBuffTarget();
-	if (self.nBuffAt) then
-		return true;   -- đang ra chiêu buff: chờ xong rồi đánh tiếp
-	end
-	if (self.nBuffWait) then
-		-- đang chờ xong động tác để dùng chiêu hồi máu (quá lâu thì bỏ chờ, đánh tiếp)
-		if (NowSec() - self.nBuffWait <= self.BUFF_WAIT + 0.5) then return true; end
-		self.nBuffWait = nil;
-	end
-	local nNow = NowSec();
-	local nTarget = self:PickTarget(nLMpsX, nLMpsY);
-	if (not nTarget) then
-		self:LogState("danh tay: khong co quai quanh chu party");
-		if (self.nManualTarget) then
-			self.nManualTarget = nil;
-			AutoAi.SetTargetIndex(0);
-		end
-		-- hết quái: nhặt đồ rơi quanh
-		if (AutoAi.PickAroundItem and nNow - (self.nLastPick or 0) >= self.PICK_GAP) then
-			self.nLastPick = nNow;
-			pcall(AutoAi.PickAroundItem);
-		end
-		return false;
-	end
-	if (self:PrepareMount()) then
-		return true;   -- vừa lên/xuống ngựa, đánh ở tick sau
-	end
-	self:CheckPending();
-	local nSkill = self:NextAttackSkill();
-	if (not nSkill) then
-		self:LogState("danh tay: co quai nhung khong co chieu dung duoc (" .. self:SkillStateText() .. ")");
-		-- có quái nhưng mọi chiêu đang hồi: đứng yên chờ (không chạy về chủ party)
-		return self:HasSkillList();
-	end
-	self:LogState("danh tay: dang danh");
-	if (self.bCastFree or nSkill ~= self.nLastIssued or nTarget ~= self.nManualTarget
-		or nNow - (self.nLastAttack or 0) >= self.MANUAL_GAP) then
-		self.nManualTarget = nTarget;
-		self.nLastAttack = nNow;
-		self:IssueAttack(nSkill, nTarget);
-	end
-	return true;
-end
-
 ----------------------------------------------------------------------
--- Tài khoản chính: tự đánh quanh mình (không theo sau ai, không bật Tự động đánh).
--- Đang giữ chuột trái (bấm giữ để di chuyển) -> không đánh; nhả chuột -> đánh ngay quái gần nhất.
+-- Tài khoản chính: tự đánh quanh mình bằng Ctrl+F của game (không theo sau ai).
+-- Đang giữ chuột trái (bấm giữ để di chuyển) -> tắt Ctrl+F; nhả chuột -> bật Ctrl+F (gỡ chữ trên đầu).
 ----------------------------------------------------------------------
 tbXe.SELF_TICK    = 0.15;  -- giây
 tbXe.VK_LBUTTON   = 1;     -- mã phím chuột trái của Windows
@@ -2324,7 +2164,7 @@ function tbXe:SetSelfFight(nOn)
 	self:Save();
 	if (nOn ~= 1) then self:StopSelf(); end
 	if (self:Visible()) then Btn_Check(self.UIGROUP, self.BTN_SELFFIGHT, nOn); end
-	self:Info((nOn == 1) and "Tự đánh quanh mình: BẬT (Alt+J để tắt)." or "Tự đánh quanh mình: TẮT.");
+	self:Info((nOn == 1) and "Tự đánh quanh mình: BẬT." or "Tự đánh quanh mình: TẮT.");
 	UiManager:OpenWindow("UI_INFOBOARD", (nOn == 1)
 		and "<bclr=pink><color=white>Tự đánh quanh mình: BẬT<color>"
 		or "<bclr=blue><color=white>Tự đánh quanh mình: TẮT<color>");
@@ -2333,7 +2173,7 @@ end
 function tbXe:ToggleSelfFight()
 	self:EnsureLoaded();
 	if (self.bOn == 0) then
-		self:Info("Kéo xe đang TẮT (tích \"Bật Kéo xe\" trong Alt+K để bật).");
+		self:Info("Kéo xe đang TẮT (Alt+J hoặc tích \"Bật Kéo xe\" trong Alt+K để bật).");
 		return;
 	end
 	self:SetSelfFight((self.bSelfFight == 1) and 0 or 1);
@@ -2343,6 +2183,7 @@ end
 function tbXe:StopSelf()
 	self.bSelfEngaged = true;
 	self:ReleaseSelfTarget();
+	self:StopSelfCtrlF();
 end
 
 -- Bỏ mục tiêu của "Tự đánh quanh mình" ở cả plugin lẫn game (chỉ gọi game khi plugin đã từng ra lệnh đánh)
@@ -2355,28 +2196,159 @@ function tbXe:ReleaseSelfTarget()
 	end
 end
 
+----------------------------------------------------------------------
+-- Tự sửa đồ bằng Kim Tê (18-1-2-1..5). Game không cho dùng Kim Tê khi đang bật Ctrl+F:
+--   1. thấy trang bị đang mặc dưới REPAIR_PCT% độ bền -> nhớ Ctrl+F có đang bật không, tắt Ctrl+F;
+--   2. Ctrl+F tắt hẳn -> từng món: dùng Kim Tê + RepairEquipment(món, REPAIR_ITEM)
+--      (giống người chơi bấm Kim Tê rồi bấm vào món đồ, xem ui\...\itemroom.lua);
+--   3. xong -> bật lại Ctrl+F nếu trước đó đang bật (theo sau / tự đánh quanh mình tự bật lại theo vòng của chúng).
+-- Trong lúc sửa FightOn không làm gì. Chạy trong vòng SelfTick (luôn chạy, kể cả khi đang kéo xe).
+----------------------------------------------------------------------
+tbXe.REPAIR_PCT     = 50;    -- % độ bền (so với độ bền đầy của game, 1000) dưới mức này thì sửa
+tbXe.REPAIR_CHECK   = 5;     -- giây giữa hai lần xem độ bền
+tbXe.REPAIR_RETRY   = 60;    -- sửa rồi mà vẫn thấp (Kim Tê hết độ bền...) thì chờ ngần này giây
+tbXe.REPAIR_GAP     = 0.4;   -- giây giữa hai món
+tbXe.REPAIR_TIMEOUT = 12;    -- quá ngần này giây thì bỏ, bật lại Ctrl+F
+
+function tbXe:FindJinxi()
+	for nLevel = 1, 5 do
+		local tbFind = me.FindItemInBags(18, 1, 2, nLevel);
+		if (tbFind and tbFind[1] and tbFind[1].pItem) then
+			return tbFind[1].pItem;
+		end
+	end
+	return nil;
+end
+
+-- Danh sách trang bị đang mặc cần sửa: { {nIndex, szName, nCur, nMax}, ... }
+function tbXe:EquipsToRepair()
+	local nMaxFull = tonumber(Item.DUR_MAX) or 1000;
+	local nLimit = nMaxFull * self.REPAIR_PCT / 100;
+	local tbList = {};
+	for i = 0, (Item.EQUIPPOS_NUM or 0) - 1 do
+		local pItem = me.GetItem(Item.ROOM_EQUIP, i, 0);
+		if (pItem and (pItem.nMaxDur or 0) > 0 and (pItem.nCurDur or -1) >= 0 and pItem.nCurDur < nLimit) then
+			table.insert(tbList, { pItem.nIndex, pItem.szName, pItem.nCurDur, pItem.nMaxDur });
+		end
+	end
+	return tbList;
+end
+
+function tbXe:EndRepair(szWhy)
+	local tb = self.tbRepair;
+	self.tbRepair = nil;
+	pcall(UiManager.ReleaseUiState, UiManager, UiManager.UIS_ITEM_REPAIR);
+	local nNow = NowSec();
+	local tbLeft = self:EquipsToRepair();
+	local szLeft = "";
+	for _, t in ipairs(tbLeft) do
+		szLeft = szLeft .. " " .. tostring(t[2]) .. "=" .. tostring(t[3]) .. "/" .. tostring(t[4]);
+	end
+	self.nRepairNext = nNow + ((#tbLeft > 0) and self.REPAIR_RETRY or self.REPAIR_CHECK);
+	self:Log("KIM TE xong (" .. szWhy .. "), con thap:" .. ((szLeft ~= "") and szLeft or " khong")
+		.. " | Ctrl+F truoc do=" .. tostring(tb and tb.bWasOn));
+	if (#tbLeft == 0) then
+		self:Info("Đã sửa đồ bằng Kim Tê.");
+	else
+		self:Info("Sửa bằng Kim Tê chưa hết (Kim Tê không đủ độ bền?), " .. self.REPAIR_RETRY .. " giây sau thử lại.");
+	end
+	if (tb and tb.bWasOn and self.bOn ~= 0 and me.IsDead() == 0) then
+		self:FightOn();   -- trả lại Ctrl+F như trước khi sửa
+	end
+end
+
+-- Trả về true khi đang sửa (SelfTick dừng phần tự đánh quanh mình cho tới khi sửa xong)
+function tbXe:RepairTick()
+	local nNow = NowSec();
+	local tb = self.tbRepair;
+	if (not tb) then
+		if (self.bRepair ~= 1 or nNow < (self.nRepairNext or 0)) then return false; end
+		self.nRepairNext = nNow + self.REPAIR_CHECK;
+		if (me.IsDead() == 1) then return false; end
+		if (UiManager:WindowVisible(Ui.UI_SKILLPROGRESS) == 1 or UiManager:WindowVisible(Ui.UI_SAYPANEL) == 1) then
+			return false;
+		end
+		local tbList = self:EquipsToRepair();
+		if (#tbList == 0) then return false; end
+		if (not self:FindJinxi()) then
+			if (not self.bNoJinxiWarned) then
+				self.bNoJinxiWarned = true;
+				self:Info("Trang bị sắp hỏng nhưng trong túi không có Kim Tê.");
+				self:Log("KIM TE: can sua " .. #tbList .. " mon nhung khong co Kim Te trong tui");
+			end
+			self.nRepairNext = nNow + 30;
+			return false;
+		end
+		self.bNoJinxiWarned = nil;
+		tb = { tbList = tbList, i = 0, bWasOn = (me.nAutoFightState == 1), nStart = nNow, nNextStep = nNow + 0.5 };
+		self.tbRepair = tb;
+		self:Log("KIM TE bat dau: " .. #tbList .. " mon duoi " .. self.REPAIR_PCT .. "% (Ctrl+F=" ..
+			tostring(me.nAutoFightState) .. " -> tat de dung Kim Te)");
+		if (me.nAutoFightState == 1) then
+			self:FightOff();
+		end
+		return true;
+	end
+	if (self.bOn == 0 or me.IsDead() == 1) then
+		self:EndRepair("ngat giua chung");
+		return false;
+	end
+	if (nNow - tb.nStart > self.REPAIR_TIMEOUT) then
+		self:EndRepair("qua thoi gian, Ctrl+F=" .. tostring(me.nAutoFightState));
+		return true;
+	end
+	if (me.nAutoFightState == 1) then   -- chưa tắt hẳn (vd. vòng khác vừa bật lại): tắt tiếp
+		self:FightOff();
+		tb.nNextStep = nNow + 0.5;
+		return true;
+	end
+	if (nNow < tb.nNextStep) then return true; end
+	tb.i = tb.i + 1;
+	local t = tb.tbList[tb.i];
+	if (not t) then
+		self:EndRepair("da sua " .. #tb.tbList .. " mon");
+		return true;
+	end
+	local pJinxi = self:FindJinxi();
+	if (not pJinxi) then
+		self:EndRepair("het Kim Te");
+		return true;
+	end
+	me.UseItem(pJinxi);
+	me.RepairEquipment(t[1], Item.REPAIR_ITEM or 3);
+	self:Log("KIM TE sua " .. tostring(t[2]) .. " (" .. tostring(t[3]) .. "/" .. tostring(t[4]) .. ")");
+	tb.nNextStep = nNow + self.REPAIR_GAP;
+	return true;
+end
+
 function tbXe:SelfTick()
 	self.nLastSelfFrame = GetFrame();
 	if (not me or not me.szName or me.szName == "") then return; end
 	self:EnsureLoaded();
 	pcall(tbXe.CheckCfgFile, tbXe);
 	if (self.bOn == 0) then
-		self:ReleaseSelfTarget();
+		if (self.tbRepair) then self:EndRepair("tat keo xe"); end
+		self:StopSelfCtrlF();
 		return;
 	end
 	pcall(self.PublishTarget, self);   -- cho đội viên bật "Đánh theo đội trưởng"
-	-- chỉ cho tài khoản không đang theo sau ai; game đang bật Tự động đánh thì không chen vào
-	if (self.bSelfFight ~= 1 or self.bRunning == 1 or me.nAutoFightState == 1) then
-		if (self.bSelfFight == 1) then
-			self:LogState(string.format("tu danh: khong chay (dang keo xe=%s, Ctrl+F=%s)",
-				tostring(self.bRunning), tostring(me.nAutoFightState)));
+	local bOkRep, bRepairing = pcall(self.RepairTick, self);
+	if (not bOkRep) then
+		self:Log("KIM TE LOI: " .. tostring(bRepairing));
+		self.tbRepair, self.nRepairNext = nil, NowSec() + self.REPAIR_RETRY;
+	elseif (bRepairing) then
+		return;
+	end
+	-- chỉ cho tài khoản không đang theo sau ai (đang kéo xe thì vòng theo sau tự bật/tắt Ctrl+F)
+	if (self.bSelfFight ~= 1 or self.bRunning == 1) then
+		-- đang kéo xe: Ctrl+F do vòng theo sau bật/tắt (vẫn nhớ cờ để tắt Kéo xe / tắt tự đánh quanh mình thì tắt Ctrl+F)
+		if (self.bRunning ~= 1) then
+			self:StopSelfCtrlF();
 		end
-		self:ReleaseSelfTarget();
 		return;
 	end
 	if (me.IsDead() == 1) then
 		self:LogState("tu danh: da chet");
-		self:ReleaseSelfTarget();
 		return;
 	end
 	-- đang dùng vật phẩm / nói chuyện NPC: không chen vào
@@ -2384,46 +2356,39 @@ function tbXe:SelfTick()
 		self:LogState("tu danh: dang dung vat pham / noi chuyen NPC");
 		return;
 	end
-	-- người chơi đang giữ chuột trái (di chuyển / tự thao tác): không đánh
+	-- người chơi đang giữ chuột trái (di chuyển / tự thao tác): tắt Ctrl+F để đi được
 	if (LeftMouseDown()) then
-		self:LogState("tu danh: dang giu chuot trai");
-		self:ReleaseSelfTarget();
-		return;
-	end
-
-	-- đã nhả chuột: đánh ngay
-	self:ReleaseBuffTarget();
-	local nNow = NowSec();
-	local nX, nY = me.GetNpc().GetMpsPos();
-	self:AutoPotion();
-	local nTarget = self:PickTargetAround(nX, nY, self.nFight, self.nSelfTarget);
-	if (not nTarget) then
-		self:LogState("tu danh: khong co quai trong ban kinh " .. tostring(self.nFight));
-		self:ReleaseSelfTarget();
-		if (AutoAi.PickAroundItem and nNow - (self.nLastPick or 0) >= self.PICK_GAP) then
-			self.nLastPick = nNow;
-			pcall(AutoAi.PickAroundItem);
+		self:LogState("tu danh: dang giu chuot trai -> tat Ctrl+F");
+		if (me.nAutoFightState == 1) then
+			self:FightOff();
 		end
+		self.bSelfCtrlF = nil;
 		return;
 	end
-	if (self:PrepareMount()) then
-		self:LogState("tu danh: vua len/xuong ngua");
-		self.nSelfTarget = nTarget;   -- giữ mục tiêu, đánh ở tick sau
-		return;
+	-- đã nhả chuột: bật Ctrl+F của game (game tự chọn quái, ra chiêu, bơm máu)
+	if (me.nAutoFightState ~= 1) then
+		if (self:PrepareMount()) then
+			self:LogState("tu danh: vua len/xuong ngua");
+			return;
+		end
+		self.bSelfCtrlF = true;   -- đặt trước để móc AI_InitAttack gỡ chữ trên đầu
+		self:FightOn();
+		self:Log("TU DANH nha chuot -> bat Ctrl+F (Ctrl+F=" .. tostring(me.nAutoFightState) .. ")");
+	else
+		self.bSelfCtrlF = true;
 	end
-	self:CheckPending();
-	local nSkill = self:NextAttackSkill();
-	if (not nSkill) then
-		self:LogState("tu danh: co quai nhung khong co chieu dung duoc (" .. self:SkillStateText() .. ")");
-		return;
-	end
-	self:LogState("tu danh: dang danh");
-	if (self.bCastFree or nSkill ~= self.nLastIssued or nTarget ~= self.nSelfTarget
-		or nNow - (self.nSelfLastAttack or 0) >= self.MANUAL_GAP) then
-		self.nSelfTarget = nTarget;
-		self.nSelfLastAttack = nNow;
-		self:IssueAttack(nSkill, nTarget);
-		self.bSelfEngaged = true;
+	self:HideFightHead();
+	self:LogState("tu danh: Ctrl+F dang danh");
+end
+
+-- Tắt tự đánh quanh mình / tắt Kéo xe: tắt Ctrl+F nếu do tự đánh quanh mình bật
+function tbXe:StopSelfCtrlF()
+	if (self.bSelfCtrlF) then
+		self.bSelfCtrlF = nil;
+		if (me.nAutoFightState == 1) then
+			self:FightOff();
+			self:Log("TU DANH tat -> tat Ctrl+F");
+		end
 	end
 end
 
@@ -2935,12 +2900,9 @@ function tbXe:OnTimerBody()
 		self:LogState("che do: chi buff (o 'Tu dong dung chieu buff' dang tich) -> khong danh chieu khac");
 	end
 	if (self.nMode == 1 and not bBuffOnly) then
-		-- Đánh theo
-		-- đánh tay đang có mục tiêu: cho phép đuổi quái xa hơn một chút trước khi quay về
+		-- Đánh theo: tới chỗ chủ party thì bật Ctrl+F của game (game tự chọn quái + ra chiêu),
+		-- chủ party đi xa / đang đi thì tắt Ctrl+F và bám theo
 		local nLeash = self.nFight;
-		if (self.bManual == 1 and self.nManualTarget) then
-			nLeash = math.floor(self.nFight * 1.5);
-		end
 		if (self.bStick == 1) then
 			-- chủ party đang đi: bám theo, không đánh; đứng lại: đánh trong bán kính
 			bFollow = (not nDist) or nDist > nLeash or (bMoving and nDist > nClose);
@@ -2953,8 +2915,7 @@ function tbXe:OnTimerBody()
 			self:SetStatus("Buff rồi bám theo " .. szLeader, szInfo);
 		elseif (bFollow) then
 			self:FightOff();
-			self.nManualTarget = nil;
-			if (self.bManual == 1) then self:AutoPotion(); end
+			self:AutoPotion();
 			self:GoToLeaderPos(nLX, nLY, nDist);
 			-- đang bám theo nhưng vẫn ở gần chủ party: vẫn buff / hồi máu (vd. Nga My Từ Hàng Phổ Độ)
 			if (nDist and nDist <= self.nFight) then self:DoBuff(nLMpsX, nLMpsY); end
@@ -2962,23 +2923,11 @@ function tbXe:OnTimerBody()
 		elseif (self:DismountForFight(nLMpsX, nLMpsY)) then
 			-- vừa xuống ngựa (tích "Đánh dưới ngựa"), đánh ở tick sau
 			self:SetStatus("Xuống ngựa để đánh", szInfo);
-		elseif (self.bManual == 1) then
-			-- Đánh tay: không bật Tự động đánh của game
-			if (self:ManualFight(nLMpsX, nLMpsY)) then
-				self:DoBuff(nLMpsX, nLMpsY);   -- vd. Nga My vừa đánh vừa hồi máu (theo chu kỳ đã đặt)
-				self:SetStatus("Đánh tay quanh " .. szLeader, szInfo);
-			else
-				-- hết quái: đứng gần chủ party
-				if (nDist > self.nFollow) then
-					self:GoToLeaderPos(nLX, nLY, nDist);
-				end
-				self:DoBuff(nLMpsX, nLMpsY);
-				self:SetStatus("Chờ quái cạnh " .. szLeader, szInfo);
-			end
 		else
 			self:FightOn();
+			self:HideFightHead();
 			self:DoBuff(nLMpsX, nLMpsY);
-			self:SetStatus("Đánh quanh " .. szLeader, szInfo);
+			self:SetStatus("Đánh quanh " .. szLeader .. " (Ctrl+F)", szInfo);
 		end
 	else
 		-- Chỉ đi theo + buff
@@ -3021,7 +2970,7 @@ function tbXe:AutoWatch()
 	-- plugin khác (vd. auto đánh mở Tu luyện châu) có thể gỡ hook: gắn lại nếu mất
 	pcall(self.HookSayPanel, self);
 	pcall(self.HookInvite, self);
-	pcall(self.HookAutoFightSkill, self);
+	pcall(self.HookInitAttack, self);
 	pcall(self.HookTargetIndex, self);
 	pcall(self.CheckFollowTimer, self);
 	pcall(self.FlushLog, self);
@@ -3110,8 +3059,8 @@ end
 
 Ui:RegisterNewUiWindow("UI_KTKEOXE", "KTKeoXe", {"a", 380, 10}, {"b", 600, 90}, {"c", 700, 90});
 
--- Phím tắt bật/tắt "Tự đánh quanh mình" (tài khoản chính)
-local tCmdSelf = { 'Ui:GetClass("KTKeoXe"):ToggleSelfFight()', "KTKeoXeSelf", "", "Alt+J" };   -- Alt+Q trùng phím thoát game
+-- Phím tắt Alt+J: Bật / Tắt Kéo xe (công tắc chung, như ô "Bật Kéo xe" trong Alt+K)
+local tCmdSelf = { 'Ui:GetClass("KTKeoXe"):ToggleOn()', "KTKeoXeSelf", "", "Alt+J" };   -- (giữ tên lệnh cũ; Alt+Q trùng phím thoát game)
 AddCommand(tCmdSelf[4], tCmdSelf[3], tCmdSelf[2], UiShortcutAlias.emKSTATE_INGAME);
 UiShortcutAlias:AddAlias(tCmdSelf[2], tCmdSelf[1]);
 
