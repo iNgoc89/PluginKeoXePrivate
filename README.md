@@ -15,7 +15,3 @@ Về sau mỗi khi có bản mới chỉ cần bấm đúp lại `CapNhat.bat` (
   Cài đặt từng nhân vật và danh sách `quai_phan_don.txt` bạn đã sửa được **giữ nguyên**.
 - Bản cũ được sao lưu trong thư mục `sao_luu` cạnh tool (giữ 3 bản gần nhất).
 - Cài lại dù đã mới nhất: `CapNhat.bat -Force`.
-
-## Người giữ repo: đăng bản mới
-
-Sửa plugin trong client của mình, rồi bấm đúp `DangBanMoi.bat`. Tool chép plugin vào repo, tăng số phiên bản (`client\interface\KTKeoXe\version.txt`), commit và đẩy lên GitHub. Cần đăng nhập trước một lần bằng `gh auth login`.
