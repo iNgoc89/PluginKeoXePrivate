@@ -1661,7 +1661,6 @@ end
 -- Làm như Tự động đánh (Ctrl+F): chỉ đặt chiêu đang dùng + mục tiêu, để game tự chạy tới và ra chiêu
 -- (game xử lý đúng mọi loại chiêu; lệnh DoAttack trực tiếp không ra được một số chiêu).
 function tbXe:IssueAttack(nSkill, nTarget)
-	self.nAtkTarget, self.nAtkAt = nTarget, NowSec();   -- cho WatchReflect
 	self:EndRightWatch(nSkill);
 	local bReady = (me.CanCastSkill(nSkill) == 1);
 	local bIdle = (self:IsCasting() ~= true);
@@ -1994,8 +1993,7 @@ function tbXe:IsReflectNpc(pNpc)
 		if (bOk and type(nLevel) == "number" and nLevel > 0) then
 			return true, "có chiêu phản đòn " .. nSkill;
 		end
-		-- trạng thái phản đòn đang bật trên quái (client hiện chỉ có GetSkillState cho nhân vật mình,
-		-- nên thường không có hàm này; boss tự bật phản đòn được nhận ra qua máu tụt, xem WatchReflect)
+		-- trạng thái phản đòn đang bật trên quái (client hiện chỉ có GetSkillState cho nhân vật mình, nên thường không có hàm này)
 		if (pNpc.GetSkillState) then
 			local bOk2, nLv2 = pcall(pNpc.GetSkillState, nSkill);
 			if (bOk2 and type(nLv2) == "number" and nLv2 > 0) then
@@ -2032,51 +2030,6 @@ function tbXe:TeamNames()
 		end
 	end
 	return tbNames;
-end
-
-----------------------------------------------------------------------
--- Quái thỉnh thoảng bật phản đòn (vd. boss 75 Nam Quách Nho: máu dưới 30% thì bật chiêu 673/674,
--- phản 300-500% sát thương trong ~15 giây; setting\boss\75boss_tu.ini của server). Client không đọc được
--- trạng thái trên quái, nên nhận ra qua máu mình: vừa đánh con đó mà máu tụt mạnh đột ngột
--- -> tạm không đánh con đó REFLECT_AVOID giây.
-----------------------------------------------------------------------
-tbXe.REFLECT_DROP  = 0.12;   -- tụt từ 12% máu tối đa trở lên giữa hai lượt kiểm tra
-tbXe.REFLECT_AVOID = 16;     -- giây né
-tbXe.REFLECT_HIT   = 1.5;    -- chỉ tính khi vừa ra lệnh đánh con đó trong khoảng này
-
-function tbXe:WatchReflect()
-	local nNow = NowSec();
-	local nLife, nMax = me.nCurLife or 0, me.nMaxLife or 0;
-	local nPrev, nPrevAt = self.nLifePrev, self.nLifePrevAt;
-	self.nLifePrev, self.nLifePrevAt = nLife, nNow;
-	if (not nPrev or nMax <= 0 or nNow - (nPrevAt or 0) > 1) then return; end
-	local nDrop = nPrev - nLife;
-	if (nDrop < nMax * self.REFLECT_DROP) then return; end
-	local nT = self.nAtkTarget;
-	if (not nT or nNow - (self.nAtkAt or -100) > self.REFLECT_HIT) then return; end
-	local pT = KNpc.GetByIndex(nT);
-	if (not pT or pT.nKind ~= 0) then return; end
-	self.tbReflectUntil = self.tbReflectUntil or {};
-	self.tbReflectUntil[nT] = nNow + self.REFLECT_AVOID;
-	local szMsg = string.format("%s có vẻ đang phản đòn (vừa mất %d%% máu khi đánh), tạm không đánh %d giây.",
-		tostring(pT.szName), math.floor(nDrop * 100 / nMax), self.REFLECT_AVOID);
-	self:Info(szMsg);
-	self:Log("PHAN DON muc_tieu=" .. nT .. " " .. szMsg);
-	-- bỏ ngay lệnh đánh con đó
-	pcall(AutoAi.SetTargetIndex, 0);
-	self.nLastIssued, self.nManualTarget, self.nSelfTarget = nil, nil, nil;
-	self.tbPend = nil;
-end
-
-function tbXe:IsReflectTimed(nIndex)
-	local nUntil = self.tbReflectUntil and self.tbReflectUntil[nIndex];
-	if (not nUntil) then return false; end
-	if (NowSec() >= nUntil) then
-		self.tbReflectUntil[nIndex] = nil;
-		self:Log("PHAN DON het thoi gian ne muc_tieu=" .. nIndex);
-		return false;
-	end
-	return true;
 end
 
 ----------------------------------------------------------------------
@@ -2193,7 +2146,6 @@ end
 --   3. Bỏ quái phản đòn   4. Bỏ quái thường
 function tbXe:PickTargetAround(nCX, nCY, nRadius, nKeep)
 	local bNoReflect = (self.bEnNoReflect ~= 0);
-	if (bNoReflect) then pcall(self.WatchReflect, self); end
 	local tbAround = KNpc.GetAroundNpcList(me, 1000) or {};
 	if (self.nMode == 1) then   -- ô "Đánh theo đội trưởng"
 		local nA, nAX, nAY = self:FindCaptainTarget(tbAround);
@@ -2215,7 +2167,7 @@ function tbXe:PickTargetAround(nCX, nCY, nRadius, nKeep)
 			if (bNoReflect) then
 				local bReflect, szWhy = self:IsReflectNpc(pNpc);
 				if (bReflect) then self:NoteReflect(pNpc, szWhy); end
-				if (bReflect or self:IsReflectTimed(pNpc.nIndex)) then bOkNpc = false; end
+				if (bReflect) then bOkNpc = false; end
 			end
 			if (bOkNpc and bNoNormal and self:IsNormalNpc(pNpc)) then bOkNpc = false; end
 		elseif (bPlayer) then
