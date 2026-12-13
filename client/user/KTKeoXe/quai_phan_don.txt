@@ -1,0 +1,5 @@
+# Danh sách quái phản đòn - plugin Kéo xe sẽ KHÔNG đánh các quái có tên ở đây
+# (áp dụng cho "Đánh tay" của tài khoản phụ và "Tự đánh quanh mình" của tài khoản chính).
+# Mỗi dòng một tên, ghi đúng tên hiện trên đầu quái. Dòng bắt đầu bằng # là ghi chú.
+# Plugin đã tự nhận ra quái có chiêu / trạng thái phản đòn (765, 1104, 1607, 1674, 673, 674); chỉ cần ghi thêm
+# những quái phản đòn mà plugin chưa nhận ra. Sửa xong không cần thoát game (tự đọc lại sau ~30 giây).
