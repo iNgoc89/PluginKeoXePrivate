@@ -2030,12 +2030,13 @@ function tbXe:PickAttackSkill()
 	local bRiding = self:IsRiding();
 	local bFootOnly = false;
 	local function fnUsable(nId)
-		if (not SkillReady(nId)) then return false; end
+		-- xét ngựa TRƯỚC: đang cưỡi thì game báo chiêu cần xuống ngựa là không dùng được (CanCastSkill = 0),
+		-- xét SkillReady trước thì không bao giờ biết phải xuống ngựa -> đứng yên mãi trên ngựa
 		if (bRiding and SkillNeedsFoot(nId)) then
 			bFootOnly = true;
 			return false;
 		end
-		return true;
+		return SkillReady(nId);
 	end
 	local nPick;
 	if (self:HasSkillList()) then
