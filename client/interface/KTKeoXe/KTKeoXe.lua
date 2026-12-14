@@ -23,7 +23,6 @@ tbXe.EDT_INTERVAL  = "EdtInterval";
 tbXe.BTN_REVIVE    = "BtnRevive";
 tbXe.BTN_STICK     = "BtnStick";
 tbXe.BTN_AUTOSTART = "BtnAutoStart";
-tbXe.BTN_SELFFIGHT = "BtnSelfFight";
 tbXe.BTN_FOOTFIGHT = "BtnFootFight";
 tbXe.BTN_REPAIR    = "BtnRepair";     -- tự sửa đồ bằng Kim Tê
 -- Thẻ
@@ -261,6 +260,7 @@ function tbXe:IsQuietFight()
 end
 
 function tbXe:FightOff()
+	self.nFollowFightAt = nil;   -- đi theo: thôi cho vòng đánh theo khoảng cách ra chiêu
 	if (me.nAutoFightState == 1) then
 		self.nQuietUntil = NowSec() + 1.5;   -- tắt do plugin: không in "Ngừng tự đánh"
 		AutoAi.ProcessHandCommand("auto_fight", 0);
@@ -293,7 +293,6 @@ function tbXe:Defaults()
 	self.bAutoAccept = 0;   -- tự nhận lời mời của chủ party: mỗi tài khoản tự bật
 	self.bUseQKF     = 1;   -- dùng Càn khôn phù bay tới cạnh chủ party
 	self.bUseTTP     = 1;   -- dùng Truyền tống phù vô hạn rút ngắn đường
-	self.bSelfFight  = 0;   -- tài khoản chính: "Đánh theo khoảng cách" (chiêu ở thẻ Kỹ năng)
 	self.bFootFight  = 0;   -- 1 = xuống ngựa rồi đánh, 0 = đánh trên ngựa
 	self.bRepair     = 1;   -- tự sửa đồ bằng Kim Tê khi độ bền thấp
 	self.tbSkillList = {};  -- thẻ Kỹ năng: { {nId, nRange}, ... } cho "Đánh theo khoảng cách" (không dùng Ctrl+F)
@@ -315,7 +314,7 @@ function tbXe:Save()
 		nInterval = self.nInterval, bRevive = self.bRevive, bStick = self.bStick,
 		bOn = self.bOn, bAutoStart = self.bAutoStart, bAutoAccept = self.bAutoAccept,
 		bUseQKF = self.bUseQKF, bUseTTP = self.bUseTTP,
-		bSelfFight = self.bSelfFight, bFootFight = self.bFootFight,
+		bFootFight = self.bFootFight,
 		bRepair = self.bRepair, tbSkillList = self.tbSkillList,
 		bEnPlayer = self.bEnPlayer,
 		bEnNoReflect = self.bEnNoReflect, bEnNoNormal = self.bEnNoNormal,
@@ -351,7 +350,7 @@ function tbXe:Load()
 	if (type(tbData) ~= "table") then return; end
 	-- (szLeader không còn: luôn theo chủ party; Càn khôn phù / Truyền tống phù luôn dùng khi theo sau
 	--  -> bỏ qua các giá trị này nếu bản cũ đã lưu)
-	for _, szKey in ipairs({ "nMode", "nFollow", "nFight", "bBuff", "szSkills", "nInterval", "bRevive", "bStick", "bAutoStart", "bAutoAccept", "bSelfFight", "bFootFight", "bRepair",
+	for _, szKey in ipairs({ "nMode", "nFollow", "nFight", "bBuff", "szSkills", "nInterval", "bRevive", "bStick", "bAutoStart", "bAutoAccept", "bFootFight", "bRepair",
 		"bEnPlayer", "bEnNoReflect", "bEnNoNormal", "bOn" }) do
 		if (tbData[szKey] ~= nil) then
 			self[szKey] = tbData[szKey];
@@ -397,7 +396,6 @@ function tbXe:FillForm()
 	Btn_Check(self.UIGROUP, self.BTN_STICK, self.bStick);
 	Btn_Check(self.UIGROUP, self.BTN_AUTOSTART, self.bAutoStart);
 	Btn_Check(self.UIGROUP, self.BTN_AUTOACCEPT, self.bAutoAccept);
-	Btn_Check(self.UIGROUP, self.BTN_SELFFIGHT, self.bSelfFight);
 	Btn_Check(self.UIGROUP, self.BTN_FOOTFIGHT, self.bFootFight);
 	Btn_Check(self.UIGROUP, self.BTN_REPAIR, self.bRepair);
 	Btn_Check(self.UIGROUP, self.BTN_ONOFF, (self.bOn ~= 0) and 1 or 0);
@@ -615,9 +613,9 @@ function tbXe:ShowTab(szTab)
 		Wnd_Show(self.UIGROUP, self.WND_ENEMY);
 		TxtEx_SetText(self.UIGROUP, self.TXT_ENEMYHINT,
 			"<color=gray>Cài riêng cho từng nhân vật. Bỏ tích \"Đánh theo đội trưởng\": khi kéo xe chỉ đi theo " ..
-			"(+ buff), không đánh. Tích: tới chỗ đội trưởng thì bật Ctrl+F của game để đánh, đi theo thì tắt " ..
-			"(Ctrl+F tự chọn mục tiêu). Ba ô dưới dùng để chọn mục tiêu cho \"Đánh theo khoảng cách\" " ..
-			"(không dùng Ctrl+F) và để xét có quái quanh đội trưởng khi tích \"Đánh dưới ngựa\". " ..
+			"(+ buff), không đánh. Tích: tới chỗ đội trưởng thì đánh theo khoảng cách bằng chiêu ở thẻ Kỹ năng " ..
+			"(không dùng Ctrl+F), đội trưởng đi thì ngừng đánh để bám theo. Ba ô dưới dùng để chọn mục tiêu " ..
+			"khi đánh theo khoảng cách và để xét có quái quanh đội trưởng khi tích \"Đánh dưới ngựa\". " ..
 			"Đội trưởng cũng phải chạy Kéo xe trên cùng máy.<color>");
 	else
 		Wnd_Show(self.UIGROUP, self.WND_XE);
@@ -902,8 +900,6 @@ function tbXe:OnButtonClick(szWnd, nParam)
 		self:Info((nParam == 1) and "Tài khoản này: BẬT tự nhận lời mời của chủ party."
 			or "Tài khoản này: TẮT tự nhận lời mời.");
 		self:RefreshTeamList(true);
-	elseif (szWnd == self.BTN_SELFFIGHT) then
-		self:SetSelfFight(nParam);
 	elseif (szWnd == self.BTN_FOOTFIGHT) then
 		self.bFootFight = nParam;
 		self:Save();
@@ -913,7 +909,7 @@ function tbXe:OnButtonClick(szWnd, nParam)
 		self.bRepair = nParam;
 		self:Save();
 		self.nRepairNext = 0;
-		self:Info((nParam == 1) and "Tự sửa đồ bằng Kim Tê: BẬT (trang bị dưới 50% độ bền thì tạm tắt Ctrl+F để sửa)."
+		self:Info((nParam == 1) and "Tự sửa đồ bằng Kim Tê: BẬT (trang bị dưới 50% độ bền thì tạm ngừng đánh để sửa)."
 			or "Tự sửa đồ bằng Kim Tê: TẮT.");
 	elseif (szWnd == self.BTN_AUTOSTART) then
 		-- bật/tắt theo sau (thay cho nút Bắt đầu/Dừng)
@@ -2341,6 +2337,7 @@ end
 -- Nhả chuột: plugin tự chọn quái trong bán kính đánh quanh mình (theo thẻ Đối thủ) và ra chiêu ở thẻ Kỹ năng.
 ----------------------------------------------------------------------
 tbXe.SELF_TICK    = 0.15;  -- giây
+tbXe.FOLLOW_FIGHT_HOLD = 0.6;  -- giây: vòng theo sau (0.25s/lần) cho phép đánh còn hiệu lực bao lâu
 tbXe.VK_LBUTTON   = 1;     -- mã phím chuột trái của Windows
 
 -- Chuột trái đang được giữ? (GetKeyState của game: giá trị âm = đang giữ, như GetKeyState của Windows)
@@ -2349,28 +2346,6 @@ local function LeftMouseDown()
 	local bOk, nState = pcall(GetKeyState, tbXe.VK_LBUTTON);
 	return bOk and type(nState) == "number" and nState < 0;
 end
-
-function tbXe:SetSelfFight(nOn)
-	self:EnsureLoaded();
-	self.bSelfFight = nOn;
-	self:Save();
-	if (nOn ~= 1) then self:StopSelf(); end
-	if (self:Visible()) then Btn_Check(self.UIGROUP, self.BTN_SELFFIGHT, nOn); end
-	self:Info((nOn == 1) and "Đánh theo khoảng cách: BẬT." or "Đánh theo khoảng cách: TẮT.");
-	UiManager:OpenWindow("UI_INFOBOARD", (nOn == 1)
-		and "<bclr=pink><color=white>Đánh theo khoảng cách: BẬT<color>"
-		or "<bclr=blue><color=white>Đánh theo khoảng cách: TẮT<color>");
-end
-
-function tbXe:ToggleSelfFight()
-	self:EnsureLoaded();
-	if (self.bOn == 0) then
-		self:Info("Kéo xe đang TẮT (Alt+J hoặc tích \"Bật Kéo xe\" trong Alt+K để bật).");
-		return;
-	end
-	self:SetSelfFight((self.bSelfFight == 1) and 0 or 1);
-end
-
 -- Tắt hẳn: luôn bảo game bỏ mục tiêu (game giữ mục tiêu của lệnh đánh cũ và tự kéo nhân vật lại đánh)
 function tbXe:StopSelf()
 	self.bSelfEngaged = true;
@@ -2534,13 +2509,20 @@ function tbXe:SelfTick()
 	end
 	-- "Đánh theo khoảng cách" không dùng Ctrl+F: Ctrl+F do bản cũ của plugin bật thì tắt đi
 	self:StopSelfCtrlF();
-	-- chỉ cho tài khoản không đang theo sau ai (đang kéo xe thì vòng theo sau bật/tắt Ctrl+F)
-	if (self.bSelfFight ~= 1 or self.bRunning == 1) then
+	-- Bật Kéo xe là đánh theo khoảng cách (không Ctrl+F), cả khi đang theo sau chủ party:
+	-- vòng theo sau (OnTimerBody) đặt nFollowFightAt khi đã tới chỗ chủ party và được đánh
+	local bFollower = (self.bRunning == 1);
+	if (bFollower and NowSec() - (self.nFollowFightAt or -100) > self.FOLLOW_FIGHT_HOLD) then
+		self:LogState("khoang cach: dang bam theo chu party (chua duoc danh)");
 		self:ReleaseSelfTarget();
 		return;
 	end
-	-- người chơi tự bật Ctrl+F: để game đánh, không chen vào
-	if (me.nAutoFightState == 1) then
+	if (bFollower and self.nBuffAt) then
+		self:LogState("khoang cach: dang ra chieu buff");
+		return;
+	end
+	-- người chơi tự bật Ctrl+F: để game đánh, không chen vào (đi theo thì Ctrl+F do bản cũ bật: vòng theo sau tắt đi)
+	if (not bFollower and me.nAutoFightState == 1) then
 		self:LogState("khoang cach: Ctrl+F dang bat (nguoi choi tu bat) -> khong chen vao");
 		self:ReleaseSelfTarget();
 		return;
@@ -2556,7 +2538,8 @@ function tbXe:SelfTick()
 		return;
 	end
 	-- người chơi đang giữ chuột trái (di chuyển / tự thao tác): không đánh
-	if (LeftMouseDown()) then
+	-- (nhân vật đi theo thì bỏ qua: chơi nhiều cửa sổ, chuột đang giữ ở cửa sổ chủ party)
+	if (not bFollower and LeftMouseDown()) then
 		self:LogState("khoang cach: dang giu chuot trai");
 		self:ReleaseSelfTarget();
 		return;
@@ -3150,10 +3133,10 @@ function tbXe:OnTimerBody()
 			-- vừa xuống ngựa (tích "Đánh dưới ngựa"), đánh ở tick sau
 			self:SetStatus("Xuống ngựa để đánh", szInfo);
 		else
-			self:FightOn();
-			self:HideFightHead();
+			if (me.nAutoFightState == 1) then self:FightOff(); end   -- không dùng Ctrl+F (bản cũ có thể còn bật)
+			self.nFollowFightAt = NowSec();   -- cho vòng đánh theo khoảng cách (SelfTick) ra chiêu ở thẻ Kỹ năng
 			self:DoBuff(nLMpsX, nLMpsY);
-			self:SetStatus("Đánh quanh " .. szLeader .. " (Ctrl+F)", szInfo);
+			self:SetStatus("Đánh quanh " .. szLeader .. " (thẻ Kỹ năng)", szInfo);
 		end
 	else
 		-- Chỉ đi theo + buff
@@ -3289,11 +3272,6 @@ Ui:RegisterNewUiWindow("UI_KTKEOXE", "KTKeoXe", {"a", 380, 10}, {"b", 600, 90}, 
 local tCmdSelf = { 'Ui:GetClass("KTKeoXe"):ToggleOn()', "KTKeoXeSelf", "", "Alt+J" };   -- (giữ tên lệnh cũ; Alt+Q trùng phím thoát game)
 AddCommand(tCmdSelf[4], tCmdSelf[3], tCmdSelf[2], UiShortcutAlias.emKSTATE_INGAME);
 UiShortcutAlias:AddAlias(tCmdSelf[2], tCmdSelf[1]);
-
--- Phím tắt Alt+D: bật / tắt "Đánh theo khoảng cách" (Alt+H đã là phím của plugin San Hải Tặc)
-local tCmdDist = { 'Ui:GetClass("KTKeoXe"):ToggleSelfFight()', "KTKeoXeDist", "", "Alt+D" };
-AddCommand(tCmdDist[4], tCmdDist[3], tCmdDist[2], UiShortcutAlias.emKSTATE_INGAME);
-UiShortcutAlias:AddAlias(tCmdDist[2], tCmdDist[1]);
 
 -- Gắn tự nhận lời mời ngay khi nạp, và gắn lại khi vào game
 -- (phòng plugin khác nạp sau ghi đè hàm nhận lời mời)
